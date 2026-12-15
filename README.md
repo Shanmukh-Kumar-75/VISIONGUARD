@@ -40,6 +40,17 @@ streamlit run streamlit_app.py
 
 The dashboard uses the AWS credential chain (for example, an AWS CLI profile or an attached role). It needs permission to upload objects to `incoming/`, query Athena, and read Athena query results. It does not expose AWS credentials in the UI.
 
+## Run with mock data
+
+For a local UI preview without AWS credentials or services:
+
+```powershell
+$env:MOCK_AWS_DATA = "true"
+streamlit run streamlit_app.py
+```
+
+Mock mode uses representative moderation results and does not upload files or make AWS calls.
+
 ## Dashboard
 
 - The Streamlit UI includes an upload panel, summary counts, source-key and confidence filters, and a flagged-only view.
