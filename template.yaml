@@ -1,0 +1,149 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless image moderation pipeline using S3, Lambda, Rekognition, Glue, and Athena.
+
+Parameters:
+  MinimumConfidence:
+    Type: Number
+    Default: 60
+    MinValue: 0
+    MaxValue: 100
+    Description: Minimum Rekognition confidence percentage for returned moderation labels.
+
+Resources:
+  ModerationBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+
+  ModerationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: lambda_function.handler
+      Runtime: python3.12
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          RESULTS_BUCKET: !Ref ModerationBucket
+          RESULTS_PREFIX: moderation-results/
+          MIN_CONFIDENCE: !Ref MinimumConfidence
+      Policies:
+        - Statement:
+            - Sid: ReadUploadedImages
+              Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub '${ModerationBucket.Arn}/incoming/*'
+            - Sid: WriteModerationResults
+              Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub '${ModerationBucket.Arn}/moderation-results/*'
+            - Sid: DetectModerationLabels
+              Effect: Allow
+              Action:
+                - rekognition:DetectModerationLabels
+              Resource: '*'
+      Events:
+        ImageUploaded:
+          Type: S3
+          Properties:
+            Bucket: !Ref ModerationBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: incoming/
+
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  ModerationDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub '${AWS::StackName}-moderation'
+        Description: Catalog for image moderation results.
+
+  ModerationTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref ModerationDatabase
+      TableInput:
+        Name: image_moderation_results
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: json
+          EXTERNAL: 'TRUE'
+        StorageDescriptor:
+          Location: !Sub 's3://${ModerationBucket}/moderation-results/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - Name: source_bucket
+              Type: string
+            - Name: source_key
+              Type: string
+            - Name: source_etag
+              Type: string
+            - Name: analyzed_at
+              Type: string
+            - Name: moderation_labels
+              Type: array<struct<name:string,parent_name:string,confidence:double>>
+
+  ModerationWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-moderation'
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${AthenaResultsBucket}/athena-results/'
+          EncryptionConfiguration:
+            EncryptionOption: SSE_S3
+
+Outputs:
+  BucketName:
+    Description: Upload images to the incoming/ prefix in this bucket.
+    Value: !Ref ModerationBucket
+  DatabaseName:
+    Description: Athena/Glue database name.
+    Value: !Ref ModerationDatabase
+  TableName:
+    Description: Athena table containing image moderation results.
+    Value: !Ref ModerationTable
+  WorkGroup:
+    Description: Athena workgroup name.
+    Value: !Ref ModerationWorkGroup
+  AthenaResultsBucketName:
+    Description: Private bucket for Athena query output.
+    Value: !Ref AthenaResultsBucket
